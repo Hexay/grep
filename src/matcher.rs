@@ -351,7 +351,10 @@ struct CompiledPattern {
     /// Compiled with `FIND_LONGEST`. If used for a search, it'll search the
     /// entire haystack to find the longest. This makes it unsuitable for searching,
     /// but it's perfect for a second, anchored match pass for POSIX semantics.
-    longest_anchored: OnigRegex,
+    ///
+    /// `None` with `-P`, where the first match counts, however short. `-x` still
+    /// needs it, to find a match of the whole line if there is one.
+    longest_anchored: Option<OnigRegex>,
 }
 
 impl CompiledPattern {
@@ -446,7 +449,7 @@ impl CompiledPattern {
             }
         }
 
-        let compile_with = |options| {
+        let compile_with = |pattern: &str, options| {
             OnigRegex::compile(pattern, &syntax, options, regex_encoding(byte_locale)).map_err(
                 |err| {
                     // A reversed range like `[b-a]` is ONIGERR_EMPTY_RANGE_IN_CHAR_CLASS.
@@ -466,8 +469,18 @@ impl CompiledPattern {
             )
         };
 
-        let leftmost = compile_with(options)?;
-        let longest_anchored = compile_with(options | RegexOptions::REGEX_OPTION_FIND_LONGEST)?;
+        let mut leftmost = compile_with(pattern, options)?;
+        let longest_anchored = if config.regex_mode != RegexMode::Perl || config.line_regexp {
+            let options = options | RegexOptions::REGEX_OPTION_FIND_LONGEST;
+            Some(compile_with(pattern, options)?)
+        } else {
+            if config.word_regexp {
+                // The first match need not be a word, so look for one that is. The
+                // pattern was compiled on its own above, to reject one like `a)(b`.
+                leftmost = compile_with(&format!(r"(?<!\w)(?:{pattern})(?!\w)"), options)?;
+            }
+            None
+        };
         Ok(Self {
             leftmost,
             longest_anchored,
@@ -487,10 +500,13 @@ impl CompiledPattern {
 
     /// Given a known leftmost start `start`, return the longest extent
     /// of a match anchored exactly there = POSIX leftmost-longest end.
+    /// `None` if the leftmost match is to be kept as it is.
     fn longest_end_at(&self, line: &[u8], start: usize) -> Result<Option<usize>, MatchError> {
+        let Some(longest_anchored) = &self.longest_anchored else {
+            return Ok(None);
+        };
         let mut region = Region::new();
-        self.longest_anchored
-            .match_at(line, start, Some(&mut region))?;
+        longest_anchored.match_at(line, start, Some(&mut region))?;
         Ok(region.pos(0).map(|(_, end)| end))
     }
 

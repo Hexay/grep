@@ -444,6 +444,44 @@ fn repeated_matcher_flag_is_accepted() {
 }
 
 #[test]
+fn pcre_keeps_the_first_match() {
+    for (flags, pattern, input, expected) in [
+        ("-oP", r#"".*?""#, "\"a\" \"b\"\n", "\"a\"\n\"b\"\n"),
+        ("-oP", "a|ab", "ab\n", "a\n"),
+        ("-oP", "a+?", "aa\n", "a\na\n"),
+        ("-oP", "ab??", "ab\n", "a\n"),
+        ("-oP", ".*?", "ab\n", ""),
+        // -w and -x go on to a longer match if the first one doesn't fit.
+        ("-owP", "a|ab", "ab a\n", "ab\na\n"),
+        ("-owP", "a.*?b", "a-b-b ab\n", "a-b\nab\n"),
+        ("-oxP", "a|ab", "ab\n", "ab\n"),
+        ("-oxP", ".*?", "ab\n", "ab\n"),
+        // The longest match without -P.
+        ("-oE", "a|ab", "ab\n", "ab\n"),
+    ] {
+        let (_s, mut c) = ucmd();
+        c.args(&[flags, pattern])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+
+    let (_s, mut c) = ucmd();
+    c.args(&["-P", "--color=always", "<.*?>"])
+        .pipe_in("<a>b</a>\n")
+        .succeeds()
+        .stdout_only(
+            "\u{1b}[01;31m\u{1b}[K<a>\u{1b}[m\u{1b}[Kb\u{1b}[01;31m\u{1b}[K</a>\u{1b}[m\u{1b}[K\n",
+        );
+
+    let (_s, mut c) = ucmd();
+    c.args(&["-wP", "a)(b"])
+        .pipe_in("ab\n")
+        .fails_with_code(2)
+        .no_stdout();
+}
+
+#[test]
 fn pcre_features() {
     let (_s, mut c) = ucmd();
     c.args(&["-P", r"\d+"])
