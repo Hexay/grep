@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 use crate::{Config, RegexMode};
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 use memchr::memmem::Finder;
 use onig::{RegexOptions, Region, SearchOptions, Syntax, SyntaxBehavior, SyntaxOperator};
 use onig_sys::{
@@ -60,11 +60,15 @@ pub enum LiteralSearcher {
 }
 
 impl LiteralSearcher {
-    fn new(needles: &[Vec<u8>]) -> Option<Self> {
+    fn new(needles: &[Vec<u8>], ignore_case: bool) -> Option<Self> {
         match needles {
             [] => None,
-            [needle] => Some(Self::One(Box::new(Finder::new(needle).into_owned()))),
-            _ => AhoCorasick::new(needles).ok().map(Self::Many),
+            [needle] if !ignore_case => Some(Self::One(Box::new(Finder::new(needle).into_owned()))),
+            _ => AhoCorasickBuilder::new()
+                .ascii_case_insensitive(ignore_case)
+                .build(needles)
+                .ok()
+                .map(Self::Many),
         }
     }
 
@@ -94,9 +98,9 @@ impl<'a> Matcher<'a> {
         let needles: Option<Vec<Vec<u8>>> = config
             .patterns
             .iter()
-            .map(|p| plain_literal(p, config.ignore_case, config.regex_mode))
+            .map(|p| plain_literal(p, config.ignore_case, config.regex_mode, byte_locale))
             .collect();
-        let literal_searcher = needles.and_then(|n| LiteralSearcher::new(&n));
+        let literal_searcher = needles.and_then(|n| LiteralSearcher::new(&n, config.ignore_case));
 
         Ok(Self {
             config,
@@ -362,13 +366,20 @@ fn utf8_char_step(line: &[u8], start: usize) -> usize {
 /// Return the literal bytes of `pattern` when a raw byte-for-byte substring
 /// search is *exactly* equivalent to matching it, otherwise `None`.
 ///
-/// We accept only ASCII, case-sensitive needles. That keeps the byte search in
+/// We accept only ASCII needles. That keeps the byte search in
 /// agreement with the regex engine on every possible input, including bytes that
 /// are not valid UTF-8: an ASCII byte can never be part of a multi-byte sequence,
 /// so its presence is unambiguous. In the regex modes we also require that no
 /// byte could ever act as a metacharacter; under `-F` the text is literal as-is.
-fn plain_literal(pattern: &str, ignore_case: bool, mode: RegexMode) -> Option<Vec<u8>> {
-    if ignore_case || pattern.is_empty() || !pattern.is_ascii() {
+fn plain_literal(
+    pattern: &str,
+    ignore_case: bool,
+    mode: RegexMode,
+    byte_locale: bool,
+) -> Option<Vec<u8>> {
+    // Oniguruma also matches the Kelvin sign and the long s for `k` and `s`.
+    let has_non_ascii_case = ignore_case && !byte_locale && pattern.contains(['k', 'K', 's', 'S']);
+    if has_non_ascii_case || pattern.is_empty() || !pattern.is_ascii() {
         return None;
     }
     // Every byte that carries special meaning in any of our regex syntaxes.
@@ -1113,7 +1124,7 @@ mod tests {
     }
 
     fn lit(p: &str, ic: bool, mode: RegexMode) -> Option<Vec<u8>> {
-        plain_literal(p, ic, mode)
+        plain_literal(p, ic, mode, false)
     }
 
     #[test]
@@ -1144,10 +1155,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_case_insensitive_and_non_ascii() {
+    fn rejects_empty_non_ascii_and_non_ascii_case() {
         assert_eq!(lit("", false, RegexMode::Fixed), None);
-        assert_eq!(lit("abc", true, RegexMode::Fixed), None); // -i
-        assert_eq!(lit("abc", true, RegexMode::Basic), None);
+        assert_eq!(lit("abc", true, RegexMode::Basic), Some(b"abc".to_vec()));
+        for p in ["ask", "K", "S"] {
+            assert_eq!(lit(p, true, RegexMode::Fixed), None); // -i
+            assert!(plain_literal(p, true, RegexMode::Fixed, true).is_some());
+        }
         assert_eq!(lit("café", false, RegexMode::Fixed), None); // non-ASCII
         assert_eq!(lit("naïve", false, RegexMode::Basic), None);
     }

@@ -905,6 +905,24 @@ fn overlapping_literal_patterns(#[case] options: &[&str], #[case] expected: &str
 }
 
 #[rstest]
+#[case("C.UTF-8", "ab", "1\n")]
+#[case("C.UTF-8", "s", "2\n")]
+#[case("C", "s", "1\n")]
+#[case("C", "k", "1\n")]
+fn ignore_case_literal_with_non_ascii_case(
+    #[case] locale: &str,
+    #[case] pattern: &str,
+    #[case] expected: &str,
+) {
+    let (_s, mut c) = ucmd();
+    c.env("LC_ALL", locale)
+        .args(&["-i", "-c", pattern])
+        .pipe_in("AB\nS\n\u{17f}\nK\n\u{212a}\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
 fn empty_pattern_file_does_not_open_input(#[values("-G", "-E", "-F")] syntax: &str) {
     let (scene, mut c) = ucmd();
     scene.fixtures.write("empty", "");
