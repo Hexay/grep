@@ -443,6 +443,78 @@ fn repeated_matcher_flag_is_accepted() {
         .stdout_only("abc\n");
 }
 
+/// Prints the matches of `pattern` in `input` with `-P -o`.
+#[track_caller]
+fn assert_perl_matches(locale: &str, pattern: &str, input: &[u8], expected: &[u8]) {
+    let (_s, mut c) = ucmd();
+    c.env("LC_ALL", locale)
+        .args(&["-a", "-P", "-o", "-e", pattern])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only_bytes(expected);
+}
+
+#[test]
+fn pcre_horizontal_and_vertical_space() {
+    for (pattern, input, expected) in [
+        (
+            r"\h",
+            "face\t1 \u{a0}\u{3000}\n",
+            "\t\n \n\u{a0}\n\u{3000}\n",
+        ),
+        (r"\H+", "face\t1 2\n", "face\n1\n2\n"),
+        (r"[x\h]+", "ax \tb\n", "x \t\n"),
+        (r"[^\h]+", "face\t1\n", "face\n1\n"),
+        (r"[^\H]+", "a \tb\n", " \t\n"),
+        (r"[]\h]+", "a] b\n", "] \n"),
+        (r"[[:digit:]\h]+", "a1 2b\n", "1 2\n"),
+        (
+            r"\v",
+            "a\r\u{b}\u{c}\u{85}\u{2028}b\n",
+            "\r\n\u{b}\n\u{c}\n\u{85}\n\u{2028}\n",
+        ),
+        (r"\V+", "a b\rc\n", "a b\nc\n"),
+        // Literal text.
+        (r"\\h", "a\\h \n", "\\h\n"),
+        (r"\Q\h\E\h", "\\h \n", "\\h \n"),
+        (r"(?#[\h)a\h", "a h\n", "a \n"),
+    ] {
+        assert_perl_matches("C.UTF-8", pattern, input.as_bytes(), expected.as_bytes());
+    }
+    assert_perl_matches("C", r"\h", b"a \xa0\xa1\n", b" \n\xa0\n");
+    assert_perl_matches("C", r"[^\H]", b"a \xa0\xa1\n", b" \n\xa0\n");
+}
+
+#[test]
+fn pcre_property_without_braces() {
+    assert_perl_matches("C.UTF-8", r"\pL+", "1é2b\n".as_bytes(), "é\nb\n".as_bytes());
+    assert_perl_matches("C.UTF-8", r"\PL+", "1é2b\n".as_bytes(), b"1\n2\n");
+    assert_perl_matches(
+        "C.UTF-8",
+        r"[\pL-]+",
+        "1é-2\n".as_bytes(),
+        "é-\n".as_bytes(),
+    );
+}
+
+#[test]
+fn pcre_group_references() {
+    for pattern in [
+        r"(a|b)\g1",
+        r"(a|b)\g{1}",
+        r"(a|b)\g-1",
+        r"(a|b)\g{-1}",
+        r"(a|b)\g{ 1 }",
+        r"(?<n>a|b)\g{n}",
+        r"(?<n>a|b)\k{n}",
+        r"(?P<n>a|b)(?P=n)",
+    ] {
+        assert_perl_matches("C.UTF-8", pattern, b"abba\n", b"bb\n");
+    }
+    // A call matches the group's pattern again, not its text.
+    assert_perl_matches("C.UTF-8", r"(?P<n>a|b)(?P>n)", b"abba\n", b"ab\nba\n");
+}
+
 #[test]
 fn pcre_features() {
     let (_s, mut c) = ucmd();

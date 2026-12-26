@@ -10,6 +10,7 @@ pub mod line_buffer;
 #[doc(hidden)]
 pub mod matcher;
 mod output;
+mod perl_syntax;
 mod searcher;
 
 use crate::line_buffer::LineBuffer;

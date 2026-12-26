@@ -427,6 +427,10 @@ impl CompiledPattern {
             syntax.enable_operators(FIXED);
         }
 
+        let perl_rewritten = (config.regex_mode == RegexMode::Perl)
+            .then(|| crate::perl_syntax::rewrite(pattern, byte_locale));
+        let pattern = perl_rewritten.as_deref().unwrap_or(pattern);
+
         let mut options = RegexOptions::REGEX_OPTION_NONE;
         if config.ignore_case {
             options |= RegexOptions::REGEX_OPTION_IGNORECASE;
