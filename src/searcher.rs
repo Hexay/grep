@@ -8,7 +8,6 @@ use crate::line_buffer::LineBuffer;
 use crate::matcher::Matcher;
 use crate::output::OutputWriter;
 use crate::{BinaryMode, Config, DeviceMode, DirectoryMode};
-use memchr::memmem::Finder;
 use memchr::{memchr, memchr_iter, memrchr};
 use std::ffi::OsStr;
 use std::fs::File;
@@ -309,7 +308,7 @@ impl<'a> Searcher<'a> {
         // On Windows the line-at-a-time path strips a trailing CR before
         // matching; the fast path mirrors that only for printed output, so a
         // literal needle still behaves the same. Nothing else differs.
-        self.matcher.literal_searchers().is_some()
+        self.matcher.literal_searcher().is_some()
             && !self.config.invert_match
             && !self.config.word_regexp
             && !self.config.line_regexp
@@ -356,10 +355,10 @@ impl<'a> Searcher<'a> {
         path: &Path,
         reader: &mut File,
     ) -> io::Result<bool> {
-        let finders = self
+        let searcher = self
             .matcher
-            .literal_searchers()
-            .expect("eligibility guarantees literal searchers");
+            .literal_searcher()
+            .expect("eligibility guarantees a literal searcher");
         let max = self.config.max_count;
         // Existence is enough for these three; only `-c` needs the full tally.
         let stop_at_first =
@@ -379,7 +378,7 @@ impl<'a> Searcher<'a> {
             };
             let mut p = 0;
             while p < chunk.len() {
-                let Some(rel) = leftmost_match(finders, &chunk[p..]) else {
+                let Some(rel) = searcher.find(&chunk[p..]) else {
                     break;
                 };
                 let (_, line_end) = line_bounds(chunk, p + rel);
@@ -427,10 +426,10 @@ impl<'a> Searcher<'a> {
         path: &Path,
         reader: &mut File,
     ) -> io::Result<bool> {
-        let finders = self
+        let searcher = self
             .matcher
-            .literal_searchers()
-            .expect("eligibility guarantees literal searchers");
+            .literal_searcher()
+            .expect("eligibility guarantees a literal searcher");
         let max = self.config.max_count;
         let want_lineno = self.config.line_number;
         let detect_binary = self.config.binary_mode != BinaryMode::Text;
@@ -453,7 +452,7 @@ impl<'a> Searcher<'a> {
             let mut nl_before = 0u64;
 
             while p < chunk.len() {
-                let Some(rel) = leftmost_match(finders, &chunk[p..]) else {
+                let Some(rel) = searcher.find(&chunk[p..]) else {
                     break;
                 };
                 let (line_beg, line_end) = line_bounds(chunk, p + rel);
@@ -818,20 +817,6 @@ impl<'a> Searcher<'a> {
             Err(_) => false,
         }
     }
-}
-
-/// Offset of the earliest occurrence of any needle in `hay`, or `None`.
-fn leftmost_match(finders: &[Finder<'static>], hay: &[u8]) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for finder in finders {
-        if let Some(pos) = finder.find(hay) {
-            best = Some(best.map_or(pos, |b| b.min(pos)));
-            if best == Some(0) {
-                break; // Can't start any earlier.
-            }
-        }
-    }
-    best
 }
 
 /// Count line terminators in `bytes`.

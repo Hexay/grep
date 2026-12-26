@@ -75,6 +75,19 @@ fn bench_e2e(c: &mut Criterion) {
         group.bench_function("regex_no_match", |b| {
             b.iter(|| run(black_box(&["-q", "-E", "NON[0-9]EXISTENT_TOKEN", file])))
         });
+        // Two literals: one on every line, one absent.
+        group.bench_function("two_literals", |b| {
+            b.iter(|| {
+                run(black_box(&[
+                    "-c",
+                    "-e",
+                    "worker-",
+                    "-e",
+                    "NONEXISTENT_TOKEN_XYZ",
+                    file,
+                ]))
+            })
+        });
         group.finish();
     }
 

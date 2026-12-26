@@ -888,6 +888,23 @@ fn pattern_sources() {
 }
 
 #[rstest]
+#[case(&[], "xab\nbc\nabcd\n")]
+#[case(&["-c"], "3\n")]
+#[case(&["-n", "-m2"], "1:xab\n3:bc\n")]
+#[case(&["-v"], "none\n")]
+#[case(&["-o"], "ab\nbc\nabcd\n")]
+#[case(&["-w"], "bc\nabcd\n")]
+#[case(&["-x"], "bc\nabcd\n")]
+fn overlapping_literal_patterns(#[case] options: &[&str], #[case] expected: &str) {
+    let (_s, mut c) = ucmd();
+    c.args(options)
+        .args(&["-e", "bc", "-e", "abcd", "-e", "ab"])
+        .pipe_in("xab\nnone\nbc\nabcd\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
 fn empty_pattern_file_does_not_open_input(#[values("-G", "-E", "-F")] syntax: &str) {
     let (scene, mut c) = ucmd();
     scene.fixtures.write("empty", "");

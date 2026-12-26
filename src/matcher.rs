@@ -4,7 +4,8 @@
 // file that was distributed with this source code.
 
 use crate::{Config, RegexMode};
-use memchr::memmem;
+use aho_corasick::AhoCorasick;
+use memchr::memmem::Finder;
 use onig::{RegexOptions, Region, SearchOptions, Syntax, SyntaxBehavior, SyntaxOperator};
 use onig_sys::{
     ONIGERR_EMPTY_RANGE_IN_CHAR_CLASS, ONIGERR_MATCH_STACK_LIMIT_OVER,
@@ -44,12 +45,36 @@ pub struct Matcher<'a> {
     config: &'a Config<'a>,
     byte_locale: bool,
     patterns: Vec<CompiledPattern>,
-    /// One substring searcher per pattern, present only when *every* pattern is
+    /// Searcher for all patterns, present only when *every* pattern is
     /// a plain literal that a raw byte search resolves exactly (see
     /// [`plain_literal`]). When set, a caller can decide a line matches by
     /// looking for any of these needles, bypassing the regex engine entirely.
     /// `None` as soon as a single pattern needs real regex evaluation.
-    literal_searchers: Option<Vec<memmem::Finder<'static>>>,
+    literal_searcher: Option<LiteralSearcher>,
+}
+
+/// Finds the first line with any of the literals in one pass.
+pub enum LiteralSearcher {
+    One(Box<Finder<'static>>),
+    Many(AhoCorasick),
+}
+
+impl LiteralSearcher {
+    fn new(needles: &[Vec<u8>]) -> Option<Self> {
+        match needles {
+            [] => None,
+            [needle] => Some(Self::One(Box::new(Finder::new(needle).into_owned()))),
+            _ => AhoCorasick::new(needles).ok().map(Self::Many),
+        }
+    }
+
+    /// The start of an occurrence in the first line of `hay` that has one.
+    pub fn find(&self, hay: &[u8]) -> Option<usize> {
+        match self {
+            Self::One(finder) => finder.find(hay),
+            Self::Many(searcher) => searcher.find(hay).map(|found| found.start()),
+        }
+    }
 }
 
 impl<'a> Matcher<'a> {
@@ -65,31 +90,34 @@ impl<'a> Matcher<'a> {
         }
 
         // If we can reduce the whole pattern set to literal needles, keep a
-        // searcher for each so the driver can take a bulk substring-scan path.
+        // searcher so the driver can take a bulk substring-scan path.
         let needles: Option<Vec<Vec<u8>>> = config
             .patterns
             .iter()
             .map(|p| plain_literal(p, config.ignore_case, config.regex_mode))
             .collect();
-        let literal_searchers = needles.filter(|n| !n.is_empty()).map(|n| {
-            n.iter()
-                .map(|w| memmem::Finder::new(w).into_owned())
-                .collect()
-        });
+        let literal_searcher = needles.and_then(|n| LiteralSearcher::new(&n));
 
         Ok(Self {
             config,
             byte_locale,
             patterns,
-            literal_searchers,
+            literal_searcher,
         })
     }
 
-    /// Per-pattern substring searchers, present only when the pattern set is a
+    /// Substring searcher, present only when the pattern set is a
     /// pure set of literals (no regex needed). Used by the searcher to scan a
     /// whole buffer at once instead of testing line by line.
-    pub fn literal_searchers(&self) -> Option<&[memmem::Finder<'static>]> {
-        self.literal_searchers.as_deref()
+    pub fn literal_searcher(&self) -> Option<&LiteralSearcher> {
+        self.literal_searcher.as_ref()
+    }
+
+    /// Whether `line` has none of the literals, which rules out a match.
+    fn lacks_literals(&self, line: &[u8]) -> bool {
+        self.literal_searcher
+            .as_ref()
+            .is_some_and(|searcher| searcher.find(line).is_none())
     }
 
     fn to_io_error(&self, err: MatchError) -> io::Error {
@@ -98,6 +126,9 @@ impl<'a> Matcher<'a> {
 
     /// Decide whether `line` matches and return the positions to highlight.
     pub fn match_line(&self, line: &[u8]) -> io::Result<Option<Vec<(usize, usize)>>> {
+        if self.lacks_literals(line) {
+            return Ok(self.config.invert_match.then(Vec::new));
+        }
         let mut any_seen = false;
         let mut any_selected = false;
         let mut positions = Vec::new();
@@ -140,6 +171,8 @@ impl<'a> Matcher<'a> {
         // `-w` / `-x` need positions to filter, so we fall back to `match_line`.
         if self.config.line_regexp || self.config.word_regexp {
             self.match_line(line)
+        } else if self.lacks_literals(line) {
+            Ok(self.config.invert_match.then(Vec::new))
         } else {
             for p in &self.patterns {
                 if p.is_match(line).map_err(|e| self.to_io_error(e))? {
